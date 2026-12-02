@@ -1,5 +1,7 @@
 # AGENTS.md
 
+When working inside Slop (the package directory contains the relative path `../../../scripts/claim-ticket.py`), follow the “Agent 任务工作流” section of `../../../AGENTS.md` to claim, verify and close workspace tickets. Use `--tag cli` when asked for the next CLI task.
+
 ## Project purpose
 
 Claude DevTools is a local observability proxy for Claude Code and Codex CLI traffic. It reconstructs chat traces from Anthropic Messages and OpenAI Responses HTTP/SSE exchanges and lets the UI drill from a trace node into the captured transport details. Captured requests can contain live credentials, prompts, and source code, so privacy and local-only operation are part of the product contract. The supported Codex transport is the Responses API over HTTP/SSE.
