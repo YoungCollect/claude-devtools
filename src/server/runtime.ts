@@ -78,12 +78,15 @@ export class CaptureRuntime {
     if (!this.options.store.getConversation(id)) return false;
     // Delete durable state first: a disk failure must not leave memory claiming
     // the operation succeeded while the chat returns after restart.
-    this.options.persistence?.deleteConversation(id);
-    this.deletedConversationIds.add(id);
-    this.activeConversationCounts.delete(id);
-    this.options.builder.forget([id]);
-    this.releaseResident((record) => record.conversationId !== id);
-    this.options.store.dropConversation(id);
+    const members = this.options.store.conversationView().memberIds(id);
+    this.options.persistence?.deleteConversation(id, members.slice(1));
+    this.options.builder.forget(members);
+    for (const member of members) {
+      this.deletedConversationIds.add(member);
+      this.activeConversationCounts.delete(member);
+      this.options.store.dropConversation(member);
+    }
+    this.releaseResident(record => !members.includes(record.conversationId ?? ''));
     this.options.store.touch();
     return true;
   }

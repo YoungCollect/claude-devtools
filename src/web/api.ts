@@ -17,8 +17,9 @@ export const IS_STATIC_PREVIEW: boolean = import.meta.env.VITE_STATIC_PREVIEW ==
 export interface ServerConfig {
   /** The loopback origin Claude Code points ANTHROPIC_BASE_URL at. */
   proxyUrl: string;
-  /** Anthropic-compatible destination receiving all proxied traffic. */
+  /** Destination for Claude Code requests. */
   upstream: string;
+  codex?: { upstream?: string };
   uiPort: number;
 }
 

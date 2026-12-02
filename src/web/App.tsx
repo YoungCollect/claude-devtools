@@ -84,8 +84,7 @@ function isEditableShortcutTarget(target: EventTarget | null): boolean {
  * someone who has captured nothing yet is already looking. The old copy sent
  * them to "the proxy base URL shown above", which is no longer shown at all.
  *
- * Claude Code is the sole supported client, so onboarding has one canonical
- * command instead of a provider chooser.
+ * The running server advertises which launch commands it supports.
  */
 function WaitingForTraffic({ commands }: { commands: RunCommand[] }) {
   return (
@@ -310,7 +309,12 @@ export function App() {
       if (conversationId) navigate({ view }, { replace: true });
       return;
     }
-    const latest = snapshot.conversations[snapshot.conversations.length - 1];
+    const owner = conversationId && snapshot.activityOwners?.[conversationId];
+    if (owner) {
+      navigate(current => ({ ...current, conversationId: owner }), { replace: true });
+      return;
+    }
+    const latest = snapshot.conversations.filter((c) => !c.background).at(-1) ?? snapshot.conversations.at(-1);
     if (!latest) return;
     const stillExists = snapshot.conversations.some((c) => c.id === conversationId);
     if (!conversationId || (!pinned.current && latest.id !== conversationId) || !stillExists) {
@@ -319,7 +323,7 @@ export function App() {
       // not leave Back pointing at a conversation that is gone.
       navigate((current) => ({ ...current, conversationId: latest.id }), { replace: true });
     }
-  }, [snapshot.conversations, conversationId, view, loaded, navigate]);
+  }, [snapshot.conversations, snapshot.activityOwners, conversationId, view, loaded, navigate]);
 
   useEffect(() => {
     if (!conversationId) {
@@ -699,6 +703,7 @@ function SettingsPopover({ config }: { config: ServerConfig }) {
           <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 text-[12.5px]">
             <SettingRow label="Proxy" value={config.proxyUrl} />
             <SettingRow label="Anthropic" value={config.upstream} />
+            {config.codex && <SettingRow label="Codex" value={config.codex.upstream ?? 'OpenAI · current login'} />}
             <SettingRow label="UI port" value={String(config.uiPort)} />
           </dl>
 

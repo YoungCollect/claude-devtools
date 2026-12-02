@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { upgradeCodexTraces } from './upgrade-codex-traces.js';
 import { redactHeaders } from '../core/redact.js';
 import type { ConversationState } from '../core/trace-builder.js';
 import type { Conversation, TraceNode, TransportRecord } from '../core/types.js';
@@ -92,6 +93,7 @@ export class Persistence {
     this.nodeSeq = this.nextNodeSequence();
     this.storedBytes = this.sumBytes();
     this.restrictPermissions();
+    upgradeCodexTraces(this.db, this);
   }
 
   /** Owner-only: this file holds whole source files from prompts. */
@@ -359,17 +361,14 @@ export class Persistence {
   }
 
   /** Permanently removes one conversation and every row owned by it. */
-  deleteConversation(id: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.db.prepare('DELETE FROM transport WHERE conversation_id = ?').run(id);
-      this.db.prepare('DELETE FROM nodes WHERE conversation_id = ?').run(id);
-      this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+  deleteConversation(id: string, related: readonly string[] = []): void {
+    this.transaction(() => {
+      for (const member of [id, ...related]) {
+        this.db.prepare('DELETE FROM transport WHERE conversation_id = ?').run(member);
+        this.db.prepare('DELETE FROM nodes WHERE conversation_id = ?').run(member);
+        this.db.prepare('DELETE FROM conversations WHERE id = ?').run(member);
+      }
+    });
     this.storedBytes = this.sumBytes();
     this.db.exec('PRAGMA incremental_vacuum');
   }

@@ -1,29 +1,21 @@
-/**
- * How Claude Code is launched against the local capture proxy.
- *
- * This is client configuration rather than Anthropic wire knowledge: the
- * protocol adapter parses traffic, while this module only prepares a child
- * process. Keeping that distinction lets the launcher and UI share one source
- * of truth without teaching either one about Messages API payloads.
- */
-export interface ClaudeClientProfile {
-  label: 'Claude Code';
-  binary: 'claude';
-  pointAt(proxyUrl: string): { env: Record<string, string>; args: string[] };
+export interface ClientProfile {
+  label: 'Claude Code' | 'Codex CLI';
+  binary: 'claude' | 'codex';
 }
 
-export const CLAUDE_CODE: ClaudeClientProfile = {
+export const CLAUDE_CODE = {
   label: 'Claude Code',
   binary: 'claude',
-  pointAt: (proxyUrl) => ({ env: { ANTHROPIC_BASE_URL: proxyUrl }, args: [] }),
-};
+  pointAt: (proxyUrl: string) => ({ env: { ANTHROPIC_BASE_URL: proxyUrl }, args: [] }),
+} as const;
 
-/** The preferred command for launching Claude Code into an existing capture. */
-export function runCommand(uiPort = 4142): string {
-  return uiPort === 4142 ? 'claude-devtools run' : `claude-devtools run --ui-port ${uiPort}`;
+export const CODEX_CLI = { label: 'Codex CLI', binary: 'codex' } as const satisfies ClientProfile;
+
+export function runCommand(uiPort = 4142, client: ClientProfile = CLAUDE_CODE): string {
+  const command = client.binary === 'codex' ? 'claude-devtools run codex' : 'claude-devtools run';
+  return uiPort === 4142 ? command : command + ' --ui-port ' + uiPort;
 }
 
-/** Direct launch fallback when the convenience CLI itself cannot be used. */
 export function manualRunCommand(proxyUrl: string): string {
-  return `ANTHROPIC_BASE_URL=${proxyUrl} claude`;
+  return 'ANTHROPIC_BASE_URL=' + proxyUrl + ' claude';
 }

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 
-import { manualRunCommand, type ClaudeClientProfile } from '../core/clients.js';
+import { CLAUDE_CODE, manualRunCommand, type ClientProfile } from '../core/clients.js';
+import { codexLaunchArgs } from './codex.js';
 
 /**
  * Starting the agent for you, instead of telling you how to start it.
@@ -16,6 +17,7 @@ import { manualRunCommand, type ClaudeClientProfile } from '../core/clients.js';
  */
 
 export interface RunningCapture {
+  codex?: { upstream?: string };
   proxyUrl: string;
 }
 
@@ -33,11 +35,19 @@ export async function findRunningCapture(uiPort: number): Promise<RunningCapture
   try {
     const response = await fetch(`http://127.0.0.1:${uiPort}/api/config`, {
       signal: AbortSignal.timeout(1000),
+      redirect: 'error',
     });
     if (!response.ok) return undefined;
     const body: unknown = await response.json();
-    const proxyUrl = (body as { proxyUrl?: unknown }).proxyUrl;
-    return typeof proxyUrl === 'string' ? { proxyUrl } : undefined;
+    if (!body || typeof body !== 'object' || !('proxyUrl' in body) || typeof body.proxyUrl !== 'string') return undefined;
+    const url = new URL(body.proxyUrl);
+    if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.origin !== body.proxyUrl) return undefined;
+    const capture: RunningCapture = { proxyUrl: url.origin };
+    if ('codex' in body && body.codex && typeof body.codex === 'object') {
+      const config = body.codex;
+      capture.codex = { upstream: 'upstream' in config && typeof config.upstream === 'string' ? config.upstream : undefined };
+    }
+    return capture;
   } catch {
     // Nothing listening, not ours, or too slow to be worth waiting on. Any of
     // those means "start your own", which is the safe answer.
@@ -46,7 +56,8 @@ export async function findRunningCapture(uiPort: number): Promise<RunningCapture
 }
 
 export interface LaunchOptions {
-  client: ClaudeClientProfile;
+  client: ClientProfile;
+  customCodexGateway?: boolean;
   /** Arguments after `--`, handed to the client untouched. */
   args: readonly string[];
   /** Origin of the capture proxy this client should talk to. */
@@ -71,8 +82,16 @@ export interface Launched {
   exited: Promise<LaunchResult>;
 }
 
-export function launchClient({ client, args, proxyUrl }: LaunchOptions): Launched {
-  const point = client.pointAt(proxyUrl);
+export async function launchClient({ client, args, proxyUrl, customCodexGateway }: LaunchOptions): Promise<Launched> {
+  let point;
+  try {
+    point = client.binary === 'codex'
+      ? { env: {}, args: await codexLaunchArgs(proxyUrl, customCodexGateway === true) }
+      : CLAUDE_CODE.pointAt(proxyUrl);
+  } catch (error) {
+    console.error('claude-devtools: ' + (error instanceof Error ? error.message : String(error)));
+    return { child: undefined, exited: Promise.resolve({ code: null, failedToStart: true }) };
+  }
   const handle: Launched = { child: undefined, exited: Promise.resolve({ code: 0, failedToStart: true }) };
 
   handle.exited = new Promise<LaunchResult>((resolve) => {
@@ -94,7 +113,7 @@ export function launchClient({ client, args, proxyUrl }: LaunchOptions): Launche
         console.error(
           `\nclaude-devtools: \`${client.binary}\` was not found on PATH, so ${client.label} was not started.\n` +
             '  The capture is running — start it yourself with:\n\n' +
-            `    ${manualRunCommand(proxyUrl)}\n`,
+            `    ${client.binary === 'codex' ? 'Install codex on PATH and run claude-devtools run codex' : manualRunCommand(proxyUrl)}\n`,
         );
       } else {
         console.error(`\nclaude-devtools: ${client.label} could not be started: ${error.message}\n`);

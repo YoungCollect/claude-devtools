@@ -3,11 +3,12 @@
   "version": "0.2.0",
   "type": "module",
   "license": "Apache-2.0",
-  "description": "Local observability proxy for Claude Code with Chat Trace and HTTP/SSE drill-down.",
+  "description": "Local observability proxy for Claude Code and Codex CLI with Chat Trace and HTTP/SSE drill-down.",
   "keywords": [
     "anthropic",
     "claude",
     "claude-code",
+    "codex",
     "devtools",
     "observability",
     "proxy",

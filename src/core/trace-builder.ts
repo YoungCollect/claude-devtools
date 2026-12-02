@@ -82,7 +82,7 @@ export class TraceBuilder {
   /** tool_use_id → conversation that issued it, for subagent attribution. */
   private readonly pendingToolCalls = new Map<
     string,
-    { conversationId: string; toolName: string; isSubagent: boolean }
+    { conversationId: string; toolUseId: string; isSubagent: boolean }
   >();
   /**
    * Side calls whose session has not opened a conversation yet, by run id.
@@ -116,7 +116,7 @@ export class TraceBuilder {
     record.kind = parsed.kind;
     record.model = parsed.model;
 
-    if (parsed.kind !== 'conversation') {
+    if (parsed.kind !== 'conversation' && !parsed.standaloneActivity) {
       this.attachSideCall(parsed, record);
       this.store.putTransport(record);
       this.store.touch();
@@ -167,9 +167,10 @@ export class TraceBuilder {
     // Held until the session opens a conversation. Bounded because a run id
     // that never sends a turn — a probe, an agent that died before its first
     // request — would otherwise be remembered for the life of the process.
-    const waiting = this.pendingSideCalls.get(sessionId) ?? [];
+    const key = JSON.stringify([parsed.provider, sessionId]);
+    const waiting = this.pendingSideCalls.get(key) ?? [];
     waiting.push({ parsed, record });
-    this.pendingSideCalls.set(sessionId, waiting);
+    this.pendingSideCalls.set(key, waiting);
     while (this.pendingSideCalls.size > MAX_PENDING_SIDE_CALL_SESSIONS) {
       const oldest = this.pendingSideCalls.keys().next();
       if (oldest.done) break;
@@ -244,6 +245,7 @@ export class TraceBuilder {
     // request held 3, which the rewind branch below then read as a compaction.
     let best: { state: ConversationState; score: [number, number] } | undefined;
     for (const state of this.conversations.values()) {
+      if (Boolean(this.store.getConversation(state.id)?.background) !== Boolean(parsed.standaloneActivity)) continue;
       if (!sameSession(state, parsed.provider, sessionId, systemFp)) continue;
       const common = commonPrefixLength(state.fps, fps);
       if (common === 0) continue;
@@ -295,12 +297,14 @@ export class TraceBuilder {
     // A trace that appears while a `Task` tool call is still outstanding is
     // almost certainly that subagent's own conversation. Linking them lets the
     // UI nest the subagent under the tool call that spawned it.
-    const parent = this.findPendingSubagentParent();
+    const parent = parsed.standaloneActivity ? undefined : this.findPendingSubagentParent(parsed.provider);
 
     const conversation: Conversation = {
       id,
-      title: deriveTitle(history) ?? 'Untitled conversation',
+      title: parsed.standaloneActivity ?? deriveTitle(history) ?? 'Untitled conversation',
+      ...(parsed.standaloneActivity ? { background: true } : {}),
       agent,
+      activityKey: parsed.activityKey,
       provider: record.provider,
       model: record.model,
       startedAt: record.timing.startedAt,
@@ -319,8 +323,9 @@ export class TraceBuilder {
     // node insertion in the same order prevents the opening request from being
     // split around them in Chat Trace.
     if (sessionId) {
-      const waiting = this.pendingSideCalls.get(sessionId);
-      this.pendingSideCalls.delete(sessionId);
+      const key = JSON.stringify([parsed.provider, sessionId]);
+      const waiting = this.pendingSideCalls.get(key);
+      this.pendingSideCalls.delete(key);
       for (const pending of waiting ?? []) {
         this.revealSideCall(state, pending.parsed, pending.record);
         this.store.putTransport(pending.record);
@@ -342,11 +347,13 @@ export class TraceBuilder {
     return state;
   }
 
-  private findPendingSubagentParent(): { conversationId: string; toolUseId: string } | undefined {
+  private findPendingSubagentParent(provider: ProviderId): { conversationId: string; toolUseId: string } | undefined {
     // Map iteration is insertion-ordered; the newest outstanding call wins.
     let match: { conversationId: string; toolUseId: string } | undefined;
-    for (const [toolUseId, info] of this.pendingToolCalls) {
-      if (info.isSubagent) match = { conversationId: info.conversationId, toolUseId };
+    for (const info of this.pendingToolCalls.values()) {
+      if (info.isSubagent && this.store.getConversation(info.conversationId)?.provider === provider) {
+        match = { conversationId: info.conversationId, toolUseId: info.toolUseId };
+      }
     }
     return match;
   }
@@ -448,7 +455,7 @@ export class TraceBuilder {
     record: TransportRecord,
   ): void {
     const call = item.toolUseId
-      ? this.store.findNode((node) => node.kind === 'tool_call' && node.toolUseId === item.toolUseId)
+      ? this.store.findNode((node) => node.conversationId === state.id && node.kind === 'tool_call' && node.toolUseId === item.toolUseId)
       : undefined;
 
     // The gap between the end of the response that requested the tool and the
@@ -471,7 +478,7 @@ export class TraceBuilder {
       }
     }
 
-    if (item.toolUseId) this.pendingToolCalls.delete(item.toolUseId);
+    if (item.toolUseId) this.pendingToolCalls.delete(JSON.stringify([state.id, item.toolUseId]));
 
     this.append({
       conversationId: state.id,
@@ -494,7 +501,7 @@ export class TraceBuilder {
     const adapter = findAdapter(record);
     if (!adapter || !record.conversationId) return;
     const events = adapter.parseStreamFrames(frames);
-    if (record.timing.firstTokenAt === undefined) {
+    if (!record.recoveredStream && record.timing.firstTokenAt === undefined) {
       const firstOutput = events.find(
         ({ type }) => type === 'block_start' || type === 'block_delta',
       );
@@ -561,21 +568,7 @@ export class TraceBuilder {
 
         case 'block_start': {
           if (event.index === undefined || !event.kind) break;
-          const node = this.append({
-            conversationId,
-            kind: event.kind,
-            ts: event.t,
-            text: event.kind === 'tool_call' ? undefined : (event.text ?? ''),
-            toolName: event.toolName,
-            toolUseId: event.toolUseId,
-            toolInput: event.toolInput,
-            // A side call's answer is as much an aside as its prompt: it is the
-            // title, not something the model said to the user.
-            ...(record.kind === 'utility' ? { sideCall: true } : {}),
-            producedByRequestId: record.id,
-            model: record.model,
-          });
-          stream.blocks.set(event.index, { node, buffer: event.text ?? '' });
+          stream.blocks.set(event.index, this.startBlock(record, conversationId, event));
           break;
         }
 
@@ -591,8 +584,19 @@ export class TraceBuilder {
 
         case 'block_stop': {
           if (event.index === undefined) break;
-          const block = stream.blocks.get(event.index);
-          if (!block) break;
+          let block = stream.blocks.get(event.index);
+          // Responses can deliver the full item only at completion, including in
+          // a non-streaming response. Other providers emit a bare stop marker.
+          if (!block && event.kind) {
+            block = this.startBlock(record, conversationId, event);
+            stream.blocks.set(event.index, block);
+          }
+          if (!block || block.closed) break;
+          if (event.text !== undefined && block.node.kind !== 'tool_call') {
+            block.buffer = event.text;
+            block.node.text = event.text;
+          }
+          if (event.toolInput !== undefined) block.node.toolInput = event.toolInput;
           this.finalizeBlock(adapter, state, block, event.t);
           break;
         }
@@ -619,6 +623,22 @@ export class TraceBuilder {
 
     const conversation = this.store.getConversation(conversationId);
     if (conversation && record.model) conversation.model = record.model;
+  }
+
+  private startBlock(record: TransportRecord, conversationId: string, event: StreamBlockEvent): StreamBlock {
+    const node = this.append({
+      conversationId,
+      kind: event.kind ?? 'assistant',
+      ts: event.t,
+      text: event.kind === 'tool_call' ? undefined : (event.text ?? ''),
+      toolName: event.toolName,
+      toolUseId: event.toolUseId,
+      toolInput: event.toolInput,
+      ...(record.kind === 'utility' ? { sideCall: true } : {}),
+      producedByRequestId: record.id,
+      model: record.model,
+    });
+    return { node, buffer: event.text ?? '' };
   }
 
   /**
@@ -667,9 +687,9 @@ export class TraceBuilder {
       }
       if (node.toolUseId) {
         const toolName = node.toolName ?? '';
-        this.pendingToolCalls.set(node.toolUseId, {
+        this.pendingToolCalls.set(JSON.stringify([node.conversationId, node.toolUseId]), {
           conversationId: state.id,
-          toolName,
+          toolUseId: node.toolUseId,
           isSubagent: adapter.isSubagentTool(toolName),
         });
       }
@@ -775,18 +795,21 @@ export class TraceBuilder {
     conversations: { conversation: Conversation; state: ConversationState }[],
     nodes: TraceNode[],
   ): void {
-    for (const { state } of conversations) this.conversations.set(state.id, state);
+    for (const { state, conversation } of conversations) {
+      if (!state.provider && conversation.provider !== 'unknown') state.provider = conversation.provider;
+      this.conversations.set(state.id, state);
+    }
 
     const resolved = new Set(
-      nodes.filter((n) => n.kind === 'tool_result' && n.toolUseId).map((n) => n.toolUseId),
+      nodes.filter((n) => n.kind === 'tool_result' && n.toolUseId).map((n) => JSON.stringify([n.conversationId, n.toolUseId])),
     );
     for (const node of nodes) {
-      if (node.kind === 'tool_call' && node.toolUseId && !resolved.has(node.toolUseId)) {
+      if (node.kind === 'tool_call' && node.toolUseId && !resolved.has(JSON.stringify([node.conversationId, node.toolUseId]))) {
         const toolName = node.toolName ?? '';
-        this.pendingToolCalls.set(node.toolUseId, {
+        this.pendingToolCalls.set(JSON.stringify([node.conversationId, node.toolUseId]), {
           conversationId: node.conversationId,
-          toolName,
-          isSubagent: isSubagentTool(toolName),
+          toolUseId: node.toolUseId,
+          isSubagent: isSubagentTool(toolName, this.conversations.get(node.conversationId)?.provider),
         });
       }
     }
@@ -851,7 +874,7 @@ function commonPrefixLength(a: readonly string[], b: readonly string[]): number 
   return i;
 }
 
-function mergeUsage(
+export function mergeUsage(
   base: TokenUsage | undefined,
   next: TokenUsage | undefined,
   accumulate = false,
@@ -876,7 +899,7 @@ function mergeUsage(
  * passed over rather than falling back to its raw text — titling a trace with
  * the contents of a reminder is worse than looking at the next message.
  */
-function deriveTitle(history: HistoryItem[]): string | undefined {
+export function deriveTitle(history: readonly Pick<HistoryItem, 'kind' | 'text' | 'segments'>[]): string | undefined {
   for (const item of history) {
     if (item.kind !== 'user') continue;
     const userText = item.segments

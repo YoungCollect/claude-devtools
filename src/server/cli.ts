@@ -1,38 +1,42 @@
-import { CLAUDE_CODE, type ClaudeClientProfile } from '../core/clients.js';
+import { CLAUDE_CODE, CODEX_CLI, type ClientProfile } from '../core/clients.js';
 
-/** Parsed command-line options for the Claude-only capture. */
+/** Parsed command-line options for the local capture. */
 export interface CliOptions {
   help?: boolean;
   version?: boolean;
   dev?: boolean;
   persist?: boolean;
-  /** Present when `run` should launch Claude Code after both listeners bind. */
-  runClient?: ClaudeClientProfile;
-  /** Everything after `--`, handed to Claude Code unchanged. */
+  /** Present when `run` should launch a client after both listeners bind. */
+  runClient?: ClientProfile;
+  /** Everything after `--`, handed to the selected client unchanged. */
   runArgs?: string[];
   /** False when `run` should leave the trace UI closed. Only `run` opens one. */
   open?: boolean;
   proxyPort?: number;
   uiPort?: number;
-  /** Anthropic-compatible upstream receiving all proxied traffic. */
+  /** Anthropic-compatible upstream receiving Claude traffic. */
   upstream?: string;
+  codexUpstream?: string;
   dbFile?: string;
   maxBytes?: number;
   maxRequests?: number;
 }
 
-export const USAGE = `claude-devtools — local observability for Claude Code
+export const USAGE = `claude-devtools — local observability for Claude Code and Codex CLI
 
 Usage
   claude-devtools [options]              Start the capture
   claude-devtools run [options] [-- <claude args>]
                                           Start the capture and launch Claude Code
+  claude-devtools run codex [options] [-- <codex args>]
+                                          Start or join a Codex CLI capture
 
 Options
   --proxy-url <url>        Where Claude Code sends Anthropic traffic
   --proxy-port <port>      Just the proxy port (default: 4141)
   --ui-port <port>         Port serving the devtools UI and its API (default: 4142)
   --upstream <url>         Anthropic-compatible upstream (default: https://api.anthropic.com)
+  --codex-upstream <url>   Custom Responses API base for Codex, including any /v1 prefix
   --db <path>              SQLite file holding captured traces
   --max-bytes <n>          Stored body bytes kept before the oldest are dropped
   --max-requests <n>       In-memory request index size
@@ -95,7 +99,9 @@ export function parseArgs(input: readonly string[]): CliOptions {
 
   if (argv[start] === 'run') {
     options.runClient = CLAUDE_CODE;
-    const tail = argv.slice(start + 1);
+    const codex = argv[start + 1] === 'codex';
+    if (codex) options.runClient = CODEX_CLI;
+    const tail = argv.slice(start + (codex ? 2 : 1));
     const separator = tail.indexOf('--');
     if (separator === -1) {
       argv = tail;
@@ -155,6 +161,9 @@ export function parseArgs(input: readonly string[]): CliOptions {
         break;
       case '--upstream':
         options.upstream = readUpstream(flag, take());
+        break;
+      case '--codex-upstream':
+        options.codexUpstream = readUpstream(flag, take());
         break;
       case '--db':
         options.dbFile = take();

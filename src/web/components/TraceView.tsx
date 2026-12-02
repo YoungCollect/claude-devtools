@@ -751,8 +751,7 @@ const TURN_BUBBLE = 'mt-1.5 rounded-2xl rounded-tl-sm border border-hairline bg-
 
 /** The assistant's own mark and screen-reader name, on both good turns and bad. */
 function AssistantMark() {
-  // Prefer the captured agent when available; unknown transport rows fall back
-  // to the sole supported runtime, Claude Code.
+  // Prefer the captured agent when available.
   const { agent } = useAgent();
   const captured = agentForProvider(useContext(ConversationProvider));
   return (

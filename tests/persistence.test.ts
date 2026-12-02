@@ -156,3 +156,56 @@ function transport(id: string, conversationId: string, startedAt: number): Trans
     conversationId,
   };
 }
+
+test('upgrades a saved headerless Codex reply once, keeping the conversation link, renamed title, and raw response', () => {
+  const file = temporaryDatabase();
+  let p = new Persistence({ file, maxBytes: 1_000_000 });
+  const frame = { type: 'response.output_item.done', output_index: 0, item: { type: 'message', content: [{ type: 'output_text', text: 'Recorded answer' }] } };
+  const raw = 'event: response.output_item.done\ndata: ' + JSON.stringify(frame) + '\n\n';
+  const id = 'conv_77';
+  p.saveConversation({ ...conversation(id, 3), provider: 'openai', agent: 'codex', title: 'My saved label' }, state(id, 3));
+  p.saveTransport({ ...transport('r_old', id, 3), provider: 'openai', path: '/codex/chatgpt/responses',
+    requestBodyRaw: '{"input":"Hello","stream":true}', responseBodyRaw: raw, responseBytes: Buffer.byteLength(raw) });
+  p.close();
+  const legacy = new DatabaseSync(file);
+  legacy.exec('PRAGMA user_version = 0');
+  legacy.close();
+  for (let i = 0; i < 2; i++) {
+    p = new Persistence({ file, maxBytes: 1_000_000 });
+    const s = p.loadAll();
+    assert.equal(s.conversations[0]?.conversation.title, 'My saved label');
+    assert.equal(s.conversations[0]?.conversation.id, id);
+    assert.equal(s.transport[0]?.recoveredStream, true);
+    assert.equal(s.transport[0]?.timing.firstTokenAt, undefined);
+    assert.equal(p.loadBodies('r_old')?.sseFrames.length, 1);
+    assert.equal(p.loadBodies('r_old')?.responseBodyRaw, raw);
+    assert.deepEqual(s.nodes.map(n => n.kind), ['user', 'assistant']);
+    assert.equal(s.nodes[1]?.text, 'Recorded answer');
+    p.close();
+  }
+});
+
+test('restoring a version-one capture links the title thread without rewriting transport ownership', () => {
+  const file = temporaryDatabase();
+  let p = new Persistence({ file, maxBytes: 100_000 });
+  for (const [index, source] of ['user', 'thread_title'].entries()) {
+    const id = 'conv_' + index;
+    p.saveConversation({ ...conversation(id, 1), agent: 'codex', provider: 'openai', background: index === 1 }, state(id, 1));
+    const text = index ? 'Generate a title.\n\nUser prompt:\nHello' : 'Hello';
+    p.saveTransport({ ...transport('r' + index, id, index), provider: 'openai', turnIndex: 0, path: '/codex/api/responses',
+      requestBodyRaw: JSON.stringify({ input: [{ role: 'user', content: text }], client_metadata: {
+        'x-codex-turn-metadata': JSON.stringify({ thread_source: source, installation_id: 'test', workspaces: { '/project': {} } }),
+      } }) });
+  }
+  p.close();
+  const legacy = new DatabaseSync(file);
+  legacy.exec('PRAGMA user_version = 1'); legacy.close();
+  for (let i = 0; i < 2; i++) {
+    p = new Persistence({ file, maxBytes: 100_000 });
+    const data = p.loadAll();
+    const [a, b] = data.conversations.map(row => row.conversation.activityKey);
+    assert.ok(a); assert.equal(a, b);
+    assert.deepEqual(data.transport.map(r => r.conversationId), ['conv_0', 'conv_1']);
+    p.close();
+  }
+});

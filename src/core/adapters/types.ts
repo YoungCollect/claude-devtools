@@ -46,6 +46,10 @@ export interface ParsedRequest {
   kind: RequestKind;
   /** Agent runtime that made the call, e.g. `claude-code`. Not the provider. */
   agent: string;
+  /** An independently identified background thread with its own transport history. */
+  standaloneActivity?: string;
+  /** Scoped fingerprint shared by a background thread and its opening user turn. */
+  activityKey?: string;
   model?: string;
   /**
    * The agent runtime's own identifier for this run, when it sends one.

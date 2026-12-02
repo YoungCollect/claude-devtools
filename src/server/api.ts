@@ -65,6 +65,7 @@ export function createApi({
     c.json({
       proxyUrl: `http://${config.host}:${config.proxyPort}`,
       upstream: config.upstream,
+      codex: { upstream: config.codexUpstream },
       uiPort: config.uiPort,
     }),
   );
@@ -74,7 +75,7 @@ export function createApi({
   app.get('/api/conversations/:id/nodes', (c) => {
     const id = c.req.param('id');
     if (!store.getConversation(id)) return c.json({ error: 'not found' }, 404);
-    return c.json({ nodes: store.getNodes(id) });
+    return c.json({ nodes: store.conversationView().nodes(id, key => store.getNodes(key)) });
   });
 
   app.delete('/api/conversations/:id', (c) => {
@@ -100,7 +101,7 @@ export function createApi({
   app.get('/api/transport/:id', (c) => {
     const record = store.getTransport(c.req.param('id'));
     if (!record) return c.json({ error: 'not found' }, 404);
-    return c.json({ record: presentRecord(hydrate(record, persistence)) });
+    return c.json({ record: presentRecord(store.conversationView().transport(hydrate(record, persistence))) });
   });
 
   app.post('/api/clear', (c) => {

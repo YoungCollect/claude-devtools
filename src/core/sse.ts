@@ -1,5 +1,13 @@
 import type { SseFrame } from './types.js';
 
+/** Inspect a short prefix, allowing the SSE field name to span packets. */
+export function sniffSse(prefix: string): boolean | undefined {
+  const start = prefix.replace(/^[\uFEFF\r\n]+/, '');
+  if (/^(?:event:|data:|:)/.test(start)) return true;
+  if (prefix.length < 64 && ['event:', 'data:', ':'].some((field) => field.startsWith(start))) return undefined;
+  return false;
+}
+
 /**
  * Incremental SSE frame parser.
  *

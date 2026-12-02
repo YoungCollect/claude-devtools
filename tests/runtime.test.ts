@@ -1348,7 +1348,7 @@ async function postTo(url: string): Promise<string> {
   return response.text();
 }
 
-test('the Claude-only command line configures one upstream and launches Claude Code', () => {
+test('the default run command configures the Claude upstream and launches Claude Code', () => {
   const config = loadConfig(
     [
       'run',
@@ -1423,8 +1423,11 @@ test('run opens the trace UI, and only where a browser can show one', () => {
   assert.deepEqual(openCommand(url, 'linux'), { bin: 'xdg-open', args: [url] });
 });
 
-test('the Claude-only command line rejects legacy provider selection', () => {
-  assert.throws(() => parseArgs(['run', 'codex']), /unknown option codex/);
+test('run codex forwards its arguments and rejects unsupported provider options', () => {
+  const parsed = parseArgs(['run', 'codex', '--no-open', '--', 'exec', '--model', 'test']);
+  assert.equal(parsed.runClient?.binary, 'codex');
+  assert.deepEqual(parsed.runArgs, ['exec', '--model', 'test']);
+  assert.equal(parseArgs(['run', '--', 'codex']).runClient, CLAUDE_CODE);
   assert.throws(() => parseArgs(['--client', 'codex']), /unknown option --client/);
   assert.throws(() => parseArgs(['--openai-upstream', 'https://api.openai.com']), /unknown option/);
   assert.throws(() => parseArgs(['--proxy-url', 'http://10.0.0.5:4141']), /must be on 127\.0\.0\.1/);

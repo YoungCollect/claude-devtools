@@ -1,7 +1,7 @@
 # Claude DevTools
 
 <p align="center">
-  Local network and context observability for Claude Code.
+  Local network and context observability for Claude Code and Codex CLI.
 </p>
 
 <p align="center">
@@ -13,9 +13,9 @@
 Claude DevTools answers two questions that are difficult to answer from a chat
 transcript alone:
 
-1. **What crossed the network?** Inspect every Anthropic Messages request,
+1. **What crossed the network?** Inspect captured Anthropic Messages and OpenAI Responses requests,
    response, SSE frame, header, payload, status, byte count, and timing.
-2. **What context did Claude actually receive?** Reconstruct the conversation
+2. **What context did the client send?** Reconstruct the conversation
    and distinguish top-level system prompts, tag-wrapped injected context,
    ordinary user text, assistant output, thinking, tool calls, and tool results.
 
@@ -26,8 +26,8 @@ Claude Code ──HTTP / SSE──▶ Claude DevTools ──HTTP / SSE──▶ 
                                   └─ Network: request / response evidence
 ```
 
-It is intentionally focused on Claude Code and the Anthropic Messages protocol.
-It is not an agent SDK, a prompt evaluator, or a generic multi-provider router.
+Claude Code uses Anthropic Messages. Codex CLI uses the OpenAI Responses API.
+Both clients share the local Network inspector, Chat Trace, and SQLite history.
 
 ## Features
 
@@ -58,7 +58,7 @@ It is not an agent SDK, a prompt evaluator, or a generic multi-provider router.
 ## Quick start
 
 Node.js 22.5 or newer is required because persistence uses `node:sqlite`.
-Claude Code must already be installed and available as `claude`.
+Install the client you want to inspect and make `claude` or `codex` available on PATH.
 
 Run without a global install:
 
@@ -85,6 +85,44 @@ claude-devtools run -- --model claude-sonnet-4-5
 
 The capture remains open when Claude exits so you can inspect the completed
 trace. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop it.
+
+### Capture Codex CLI
+
+```bash
+npx @oneyoung/claude-devtools run codex
+```
+
+The launcher checks `codex login status` and uses Codex’s existing ChatGPT or
+OpenAI API-key login. With no saved login it can use `OPENAI_API_KEY`. Only the
+launched process receives the capture provider settings. It uses HTTP/SSE so
+Network can show the request body, response, and individual events. The launcher
+leaves your Codex config file untouched. Start new CLI sessions with this command to include them in the capture.
+
+For a custom Responses-compatible provider, explicitly supply its API base
+(including any `/v1` prefix) and set `OPENAI_API_KEY` for that gateway.
+Use the same flag when joining this capture from a second terminal.
+
+```bash
+claude-devtools run codex --codex-upstream https://gateway.example/v1 -- --model my-model
+```
+
+Arguments after `--` go to Codex, including subcommands such as `exec`.
+The Network view retains other calls to the configured model endpoint, such as
+model discovery. Chat Trace reconstructs Responses input, streamed assistant
+text, reasoning summaries when present, function/custom tool calls and their
+outputs, and token counts from the HTTP exchange. The HTTP launcher captures
+full-history turns. Native WebSocket sessions and remote cloud jobs are outside
+this capture path.
+
+In Chat Trace, the first user message names the conversation. Codex-supplied
+`AGENTS.md` instructions appear as context. Expand **Background activity** in the chat
+timeline to inspect a session-title request. It also appears in that chat’s
+**Network** tab. DevTools matches the quoted opening prompt within the same
+launch (or installation and workspace in older captures) and a one-minute
+window. If no single chat matches, the title thread stays accessible on its own.
+**Network** shows the SSE events even when the upstream omits the content type.
+Older captures with a saved SSE body regain their replies on startup. Per-event
+timing is available only for streams that were parsed during capture.
 
 ### Start the capture first
 
@@ -115,6 +153,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 claude
 ```text
 claude-devtools [options]
 claude-devtools run [options] [-- <claude args>]
+claude-devtools run codex [options] [-- <codex args>]
 ```
 
 | Flag | Description | Default |
@@ -123,6 +162,7 @@ claude-devtools run [options] [-- <claude args>]
 | `--proxy-port <port>` | Capture proxy port | `4141` |
 | `--ui-port <port>` | UI and local API port | `4142` |
 | `--upstream <url>` | Anthropic-compatible upstream | `https://api.anthropic.com` |
+| `--codex-upstream <url>` | Codex Responses API base for a custom gateway | current Codex login |
 | `--db <path>` | SQLite trace database | `~/.claude-devtools/traces.db` |
 | `--max-bytes <n>` | Stored body retention budget | `1 GiB` |
 | `--max-requests <n>` | In-memory transport index limit | `5000` |
@@ -251,6 +291,7 @@ src/
     types.ts                provider-neutral transport and trace model
     trace-builder.ts        conversation, tool, and subagent reconstruction
     adapters/anthropic.ts   Anthropic Messages and SSE translation
+    adapters/openai.ts      OpenAI Responses and SSE translation for Codex CLI
     store.ts                in-memory state and change feed
     redact.ts               credential masking
   server/
@@ -262,9 +303,8 @@ src/
   preview/                  bakes a capture into the static GitHub Pages build
 ```
 
-Anthropic wire formats stop at the adapter boundary. The builder, storage layer,
-and UI consume unified models; this keeps the domain clean without promising
-support for protocols outside the project's Claude-only scope.
+Both wire formats stop at the adapter boundary. The builder, storage layer,
+and UI consume unified models.
 
 ## Contributing
 

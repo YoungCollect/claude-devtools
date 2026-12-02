@@ -3,7 +3,7 @@ import https from 'node:https';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 
-import { SseParser } from '../core/sse.js';
+import { sniffSse, SseParser } from '../core/sse.js';
 import type { SseFrame, TransportRecord } from '../core/types.js';
 
 /**
@@ -39,6 +39,7 @@ export interface ProxyHooks {
 export interface ProxyOptions {
   /** Anthropic-compatible origin receiving all Claude Code traffic. */
   upstream: string;
+  codexUpstream?: string;
   host: string;
   port: number;
   hooks: ProxyHooks;
@@ -47,22 +48,39 @@ export interface ProxyOptions {
 export function createProxy(options: ProxyOptions): http.Server {
   // Keep-alive matters: Claude Code fires many requests per turn and a fresh
   // TLS handshake each time would show up as latency we invented ourselves.
-  const upstreamUrl = new URL(options.upstream);
-  const agent: http.Agent | https.Agent =
-    upstreamUrl.protocol === 'https:'
-      ? new https.Agent({ keepAlive: true, maxSockets: 64 })
-      : new http.Agent({ keepAlive: true, maxSockets: 64 });
+  const claude = new URL(options.upstream);
+  const codexUpstreams = new Map<string, URL>([
+    ['api', new URL('https://api.openai.com/v1')],
+    ['chatgpt', new URL('https://chatgpt.com/backend-api/codex')],
+  ]);
+  if (options.codexUpstream) codexUpstreams.set('custom', new URL(options.codexUpstream));
+  const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+  const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64 });
 
   const server = http.createServer((req, res) => {
     req.socket.setNoDelay(true);
+    const path = req.url ?? '/';
+    let upstreamUrl = claude;
+    let wirePath = path;
+    const codex = path.startsWith('/codex/');
+    if (codex) {
+      const match = /^\/codex\/([^/?]+)(\/.*)$/.exec(path);
+      const target = match && codexUpstreams.get(match[1] ?? '');
+      if (!target || !match?.[2]) {
+        res.writeHead(404).end('Unknown Codex capture route');
+        return;
+      }
+      upstreamUrl = target;
+      wirePath = match[2];
+    }
 
     const isTls = upstreamUrl.protocol === 'https:';
     const transport = isTls ? https : http;
-    const upstreamPath = joinPath(upstreamUrl.pathname, req.url ?? '/');
+    const upstreamPath = joinPath(upstreamUrl.pathname, wirePath);
 
     const record: TransportRecord = {
       id: randomUUID(),
-      provider: 'unknown',
+      provider: codex ? 'openai' : 'unknown',
       kind: 'other',
       method: req.method ?? 'GET',
       path: req.url ?? '/',
@@ -82,6 +100,15 @@ export function createProxy(options: ProxyOptions): http.Server {
     };
     options.hooks.onRequestStart(record);
 
+    let flushCapture: ((t: number) => void) | undefined;
+    const complete = (error?: string) => {
+      if (record.timing.endedAt !== undefined) return;
+      record.error = error;
+      record.timing.endedAt = Date.now();
+      flushCapture?.(record.timing.endedAt);
+      options.hooks.onComplete(record);
+    };
+
     const upstreamReq = transport.request(
       {
         protocol: upstreamUrl.protocol,
@@ -90,7 +117,7 @@ export function createProxy(options: ProxyOptions): http.Server {
         method: req.method,
         path: upstreamPath,
         headers: buildUpstreamHeaders(req.headers, upstreamUrl.host),
-        agent,
+        agent: isTls ? httpsAgent : httpAgent,
       },
       (upstreamRes) => {
         upstreamRes.socket?.setNoDelay(true);
@@ -98,63 +125,70 @@ export function createProxy(options: ProxyOptions): http.Server {
         record.status = upstreamRes.statusCode;
         record.statusText = upstreamRes.statusMessage;
         record.responseHeaders = flattenHeaders(upstreamRes.headers);
-        record.isStream = (upstreamRes.headers['content-type'] ?? '').includes('text/event-stream');
+        const mediaType = upstreamRes.headers['content-type']?.split(';')[0]?.trim().toLowerCase();
+        record.isStream = mediaType === 'text/event-stream';
         options.hooks.onResponseStart(record);
 
         res.writeHead(upstreamRes.statusCode ?? 502, filterHeaders(upstreamRes.headers));
         res.flushHeaders();
 
-        const parser = record.isStream ? new SseParser() : undefined;
+        let parser = record.isStream ? new SseParser() : undefined;
+        let sniff = codex && !parser && (!mediaType || mediaType === 'text/plain' || mediaType === 'application/octet-stream');
         const bodyChunks: Buffer[] = [];
+        const emit = (frames: SseFrame[]) => {
+          if (frames.length === 0) return;
+          record.sseFrames.push(...frames);
+          options.hooks.onStreamFrames(record, frames);
+        };
+
+        flushCapture = (t) => {
+          if (parser) {
+            emit(parser.end(t));
+          } else if (bodyChunks.length) {
+            record.responseBodyRaw = Buffer.concat(bodyChunks).toString('utf8');
+            record.responseBody = tryParseJson(record.responseBodyRaw);
+          }
+        };
 
         upstreamRes.on('data', (chunk: Buffer) => {
-          // Forward first, record second. The agent's stream must never wait on
-          // our bookkeeping — a stuttering Claude Code is an abandoned devtool.
+          if (record.timing.endedAt !== undefined) return;
           res.write(chunk);
           record.responseBytes += chunk.length;
-
+          const t = Date.now();
           if (parser) {
-            const now = Date.now();
-            // Bytes, not `chunk.toString()`: the parser decodes across chunk
-            // boundaries so a multi-byte character split by the network is not
-            // destroyed on the way into the capture.
-            const frames = parser.pushBytes(chunk, now);
-            if (frames.length > 0) {
-              record.sseFrames.push(...frames);
-              options.hooks.onStreamFrames(record, frames);
-            }
-          } else {
-            bodyChunks.push(chunk);
+            emit(parser.pushBytes(chunk, t));
+            return;
+          }
+
+          bodyChunks.push(chunk);
+          if (!sniff) return;
+          const bytes = Math.min(record.responseBytes, 64);
+          // A partial UTF-8 BOM needs up to three bytes before it can be recognised.
+          if (bytes < 3 && bodyChunks[0]?.[0] === 0xef) return;
+          const detected = sniffSse(Buffer.concat(bodyChunks, bytes).toString('utf8'));
+          if (detected === undefined && record.responseBytes < 64) return;
+          sniff = false;
+          if (detected) {
+            record.isStream = true;
+            parser = new SseParser();
+            for (const buffered of bodyChunks) emit(parser.pushBytes(buffered, t));
+            bodyChunks.length = 0;
           }
         });
 
         upstreamRes.on('end', () => {
-          const now = Date.now();
-          if (parser) {
-            const tail = parser.end(now);
-            if (tail.length > 0) record.sseFrames.push(...tail);
-          } else if (bodyChunks.length > 0) {
-            const text = Buffer.concat(bodyChunks).toString('utf8');
-            record.responseBodyRaw = text;
-            record.responseBody = tryParseJson(text);
-          }
-          record.timing.endedAt = now;
           res.end();
-          options.hooks.onComplete(record);
+          complete();
         });
 
         upstreamRes.on('error', (error: Error) => {
-          record.error = `upstream response: ${error.message}`;
-          record.timing.endedAt = Date.now();
           res.end();
-          options.hooks.onComplete(record);
+          complete('upstream response: ' + error.message);
         });
       },
     );
 
     upstreamReq.on('error', (error: Error) => {
-      record.error = `upstream request: ${error.message}`;
-      record.timing.endedAt = Date.now();
       if (res.headersSent) {
         // The agent is already reading a response — very likely an open SSE
         // stream. Appending a JSON error object to it would hand the client a
@@ -167,7 +201,7 @@ export function createProxy(options: ProxyOptions): http.Server {
           JSON.stringify({ error: { type: 'claude_devtools_proxy_error', message: error.message } }),
         );
       }
-      options.hooks.onComplete(record);
+      complete('upstream request: ' + error.message);
     });
 
     // Tee the request body: pipe carries it upstream unbuffered while a second
@@ -190,16 +224,18 @@ export function createProxy(options: ProxyOptions): http.Server {
       if (record.timing.endedAt === undefined) {
         // The agent hung up mid-stream (Esc in Claude Code). Record it as a
         // real outcome rather than leaving the request pending forever.
-        record.error = record.error ?? 'client aborted';
-        record.timing.endedAt = Date.now();
+        complete('client aborted');
         upstreamReq.destroy();
-        options.hooks.onComplete(record);
       }
     });
 
     req.pipe(upstreamReq);
   });
 
+  server.once('close', () => {
+    httpAgent.destroy();
+    httpsAgent.destroy();
+  });
   server.listen(options.port, options.host);
   return server;
 }
@@ -216,7 +252,7 @@ function buildUpstreamHeaders(
   const out: http.OutgoingHttpHeaders = {};
   for (const [key, value] of Object.entries(headers)) {
     if (value === undefined) continue;
-    if (HOP_BY_HOP.has(key.toLowerCase())) continue;
+    if (key === 'x-claude-devtools-launch-id' || HOP_BY_HOP.has(key.toLowerCase())) continue;
     out[key] = value;
   }
   out.host = upstreamHost;

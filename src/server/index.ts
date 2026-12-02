@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 
-import { runCommand } from '../core/clients.js';
+import { CODEX_CLI, runCommand } from '../core/clients.js';
 import { Store } from '../core/store.js';
 import { TraceBuilder } from '../core/trace-builder.js';
 import { createApi } from './api.js';
@@ -68,7 +68,18 @@ if (cli.runClient) {
         `  ui        http://${config.host}:${config.uiPort}\n` +
         `  starting ${cli.runClient.label}\n`,
     );
-    const attached = launchClient({
+    if (cli.runClient.binary === 'codex') {
+      if (!existing.codex) {
+        console.error('claude-devtools: restart the running capture with a version that supports Codex.');
+        process.exit(1);
+      }
+      if (cli.codexUpstream && cli.codexUpstream !== existing.codex.upstream) {
+        console.error('claude-devtools: the running capture uses a different Codex upstream. Start a separate capture or restart it.');
+        process.exit(1);
+      }
+    }
+    const attached = await launchClient({
+      customCodexGateway: Boolean(cli.codexUpstream),
       client: cli.runClient,
       args: cli.runArgs ?? [],
       proxyUrl: existing.proxyUrl,
@@ -113,6 +124,7 @@ const runtime = new CaptureRuntime({
 
 const proxy = createProxy({
   upstream: config.upstream,
+  codexUpstream: config.codexUpstream,
   host: config.host,
   port: config.proxyPort,
   hooks: runtime.hooks,
@@ -155,7 +167,7 @@ let pendingListeners = 2;
 /** The client this process launched, if any — held so shutdown can take it with us. */
 let launched: Launched | undefined;
 
-const announceWhenReady = () => {
+const announceWhenReady = async () => {
   if (--pendingListeners > 0) return;
   console.log(banner());
   if (!cli.runClient) return;
@@ -176,7 +188,8 @@ const announceWhenReady = () => {
 
   // Started only once both ports are bound: a client that came up first would
   // send its opening request to a proxy that was not listening yet.
-  launched = launchClient({
+  launched = await launchClient({
+    customCodexGateway: Boolean(config.codexUpstream),
     client: cli.runClient,
     args: cli.runArgs ?? [],
     proxyUrl,
@@ -261,7 +274,7 @@ function banner(): string {
 
   const nextStep = cli.runClient
     ? `  Starting ${cli.runClient.label}.\n`
-    : `  Start Claude Code through this capture:\n\n    ${runCommand(config.uiPort)}`;
+    : `  Start Claude Code or Codex CLI through this capture:\n\n    ${runCommand(config.uiPort)}\n    ${runCommand(config.uiPort, CODEX_CLI)}`;
 
   return `
   claude-devtools${devMode ? '  ·  dev' : ''}

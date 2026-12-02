@@ -10,8 +10,9 @@ export interface Config {
   uiPort: number;
   /** Where the Vite dev server runs. Must match vite.config.ts (strictPort). */
   vitePort: number;
-  /** Anthropic-compatible destination for every request accepted by the proxy. */
+  /** Destination for Claude Code requests. */
   upstream: string;
+  codexUpstream?: string;
   /** Loopback only. This tool holds credentials and source code in memory. */
   host: '127.0.0.1';
   maxRequests: number;
@@ -66,6 +67,7 @@ export function loadConfig(
     proxyPort: cli.proxyPort ?? intFromEnv(env, 'CLAUDE_DEVTOOLS_PROXY_PORT', 4141, 65_535),
     uiPort: cli.uiPort ?? intFromEnv(env, 'CLAUDE_DEVTOOLS_UI_PORT', 4142, 65_535),
     vitePort: intFromEnv(env, 'CLAUDE_DEVTOOLS_VITE_PORT', 5173, 65_535),
+    codexUpstream: cli.codexUpstream,
     upstream: cli.upstream ?? upstreamFromEnv(env) ?? 'https://api.anthropic.com',
     host: requestedHost,
     maxRequests: cli.maxRequests ?? intFromEnv(env, 'CLAUDE_DEVTOOLS_MAX_REQUESTS', 5000),

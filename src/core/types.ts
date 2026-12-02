@@ -21,7 +21,7 @@
 // Transport layer
 // ---------------------------------------------------------------------------
 
-export type ProviderId = 'anthropic' | 'unknown';
+export type ProviderId = 'anthropic' | 'openai' | 'unknown';
 
 /**
  * A provider this build can actually read — everything except the
@@ -31,10 +31,9 @@ export type ProviderId = 'anthropic' | 'unknown';
 export type KnownProviderId = Exclude<ProviderId, 'unknown'>;
 
 /**
- * The exhaustive runtime set. Claude DevTools intentionally supports exactly
- * the Anthropic protocol; keeping it beside the type prevents drift.
+ * Provider IDs accepted by the trace store and API.
  */
-export const PROVIDER_IDS = ['anthropic'] as const satisfies readonly KnownProviderId[];
+export const PROVIDER_IDS = ['anthropic', 'openai'] as const satisfies readonly KnownProviderId[];
 
 /**
  * How a request relates to the agent's conversation.
@@ -90,6 +89,8 @@ export interface TransportRecord {
 
   isStream: boolean;
   sseFrames: SseFrame[];
+  /** Historical frames recovered from a raw body have no individual arrival times. */
+  recoveredStream?: boolean;
 
   timing: TransportTiming;
   requestBytes: number;
@@ -214,6 +215,8 @@ export interface Conversation {
   /** Short human label, derived from the first user message. */
   title: string;
   agent: string;
+  background?: boolean;
+  activityKey?: string;
   provider: ProviderId;
   model?: string;
   startedAt: number;
@@ -256,6 +259,8 @@ export interface TransportSummary {
 
 export interface StateSnapshot {
   rev: number;
+  /** Old standalone URLs resolve to the chat that now displays their requests. */
+  activityOwners?: Record<string, string>;
   conversations: Conversation[];
   transport: TransportSummary[];
   /**

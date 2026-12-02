@@ -17,8 +17,10 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { findAdapter } from '../core/adapters/index.js';
+import { ConversationView } from '../core/conversation-view.js';
 import { summarizeTransport } from '../core/store.js';
-import type { Conversation, StateSnapshot, TraceNode, TransportRecord } from '../core/types.js';
+import type { Conversation, TraceNode, TransportRecord } from '../core/types.js';
 import { presentRecord } from '../server/transport-view.js';
 import {
   PREVIEW_INDEX_FILE,
@@ -70,14 +72,22 @@ export function buildPreview(options: BuildPreviewOptions): BuildPreviewResult {
     const nodesByConversation = readNodes(db);
     const transportRows = readTransport(db);
 
+    const byId = new Map(conversations.map(chat => [chat.id, chat]));
+    for (const { record } of transportRows) {
+      const chat = record.conversationId && byId.get(record.conversationId);
+      if (chat && !chat.activityKey && chat.agent === 'codex' && record.turnIndex === 0) {
+        chat.activityKey = findAdapter(record)?.parseRequest(record).activityKey;
+      }
+    }
+
     // Same projection the live store publishes, so the preview's Network view
     // and conversation list are sorted and summarised identically.
-    const state: StateSnapshot = {
+    const view = new ConversationView({
       rev: 0,
       conversations: [...conversations].sort((a, b) => a.startedAt - b.startedAt),
       transport: transportRows.map(({ record }) => summarizeTransport(record)),
       activeRequests: 0,
-    };
+    });
 
     rmSync(outDir, { recursive: true, force: true });
 
@@ -99,7 +109,7 @@ export function buildPreview(options: BuildPreviewOptions): BuildPreviewResult {
         upstream: options.upstream ?? 'https://api.anthropic.com',
         uiPort: 4142,
       },
-      state,
+      state: view.state,
     };
     write(PREVIEW_INDEX_FILE, index);
 
@@ -108,12 +118,12 @@ export function buildPreview(options: BuildPreviewOptions): BuildPreviewResult {
     // a 404 there would read as a broken preview rather than an empty trace.
     for (const conversation of conversations) {
       write(previewNodesFile(conversation.id), {
-        nodes: nodesByConversation.get(conversation.id) ?? [],
+        nodes: view.nodes(conversation.id, id => nodesByConversation.get(id) ?? []),
       });
     }
 
     for (const { record } of transportRows) {
-      write(previewTransportFile(record.id), { record: presentRecord(record) });
+      write(previewTransportFile(record.id), { record: presentRecord(view.transport(record)) });
     }
 
     return {

@@ -1,32 +1,27 @@
+import { openaiAdapter } from './openai.js';
 import { anthropicAdapter } from './anthropic.js';
 import type { ProviderAdapter, StreamBlockEvent } from './types.js';
 import type {
   AssembledResponse,
+  ProviderId,
   RequestInspection,
   TransportRecord,
 } from '../types.js';
 
 /**
- * Claude DevTools intentionally registers one wire adapter. Dispatch stays
+ * Wire format selection stays
  * local here while the rest of the core consumes a small neutral interface.
  */
-const ADAPTERS: ProviderAdapter[] = [anthropicAdapter];
+const ADAPTERS: ProviderAdapter[] = [anthropicAdapter, openaiAdapter];
 
 /** Returns the first provider adapter that can reconstruct this exchange. */
 export function findAdapter(record: TransportRecord): ProviderAdapter | undefined {
-  return ADAPTERS.find((candidate) => candidate.claimsPath(record.path));
+  return ADAPTERS.find((candidate) => (record.provider === 'unknown' || record.provider === candidate.id) && candidate.claimsPath(record.path));
 }
 
-/**
- * Whether any known provider dispatches subagents through this tool.
- *
- * Used where there is no request to pick an adapter from — restoring pending
- * calls from persisted nodes after a restart. Tool names are distinctive enough
- * that asking every adapter is safe, and it keeps the names themselves out of
- * the builder.
- */
-export function isSubagentTool(toolName: string): boolean {
-  return ADAPTERS.some((adapter) => adapter.isSubagentTool(toolName));
+/** Rebuilds pending subagent calls using the conversation's original provider. */
+export function isSubagentTool(toolName: string, provider: ProviderId | undefined): boolean {
+  return ADAPTERS.some((adapter) => adapter.id === provider && adapter.isSubagentTool(toolName));
 }
 
 export function inspectRequest(record: TransportRecord): RequestInspection | undefined {
@@ -71,6 +66,15 @@ function applyEvent(
       text: event.text ?? '',
       ...(event.toolName !== undefined ? { name: event.toolName } : {}),
     });
+    return;
+  }
+  if (event.type === 'block_stop' && event.kind) {
+    const block = blocks.get(event.index) ?? { index: event.index, kind: event.kind, name: event.toolName, text: '' };
+    if (event.text !== undefined) block.text = event.text;
+    if (event.toolInput !== undefined) {
+      block.text = typeof event.toolInput === 'string' ? event.toolInput : JSON.stringify(event.toolInput);
+    }
+    blocks.set(event.index, block);
     return;
   }
   if (event.type === 'block_delta') {

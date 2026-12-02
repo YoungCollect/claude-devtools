@@ -523,13 +523,13 @@ function Stream({ record }: { record: TransportDetail }) {
   return (
     <div className="p-4">
       <div className="mb-3 text-[13px] text-muted-foreground">
-        {frames.length} raw frames
+        {frames.length} raw frames{record.recoveredStream && ' · individual arrival times unavailable'}
       </div>
       <DataSurface variant="rows">
         <DataSurfaceBody scroll={false}>
           <DataSurfaceRows>
             {frames.slice(0, 800).map((frame, i) => (
-              <FrameRow key={i} frame={frame} offsetMs={frame.t - start} />
+              <FrameRow key={i} frame={frame} offsetMs={record.recoveredStream ? undefined : frame.t - start} />
             ))}
           </DataSurfaceRows>
         </DataSurfaceBody>
@@ -543,7 +543,7 @@ function Stream({ record }: { record: TransportDetail }) {
   );
 }
 
-function FrameRow({ frame, offsetMs }: { frame: SseFrame; offsetMs: number }) {
+function FrameRow({ frame, offsetMs }: { frame: SseFrame; offsetMs: number | undefined }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="px-3 py-1.5">
@@ -554,7 +554,7 @@ function FrameRow({ frame, offsetMs }: { frame: SseFrame; offsetMs: number }) {
         className="flex w-full items-baseline gap-3 text-left"
       >
         <span className="w-16 shrink-0 text-right font-mono text-[12px] text-data-foreground-muted">
-          +{formatMs(offsetMs)}
+          {offsetMs === undefined ? '—' : '+' + formatMs(offsetMs)}
         </span>
         <span className="w-48 shrink-0 truncate font-mono text-[12.5px] text-syntax-event">
           {frame.event ?? '(no event)'}

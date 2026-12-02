@@ -1,3 +1,5 @@
+import { ConversationView } from './conversation-view.js';
+
 import type {
   Conversation,
   StateSnapshot,
@@ -171,13 +173,17 @@ export class Store {
 
   // -- projections ----------------------------------------------------------
 
-  snapshot(): StateSnapshot {
-    return {
+  conversationView(): ConversationView {
+    return new ConversationView({
       rev: this.rev,
       conversations: this.listConversations(),
       transport: this.listTransport().map(summarizeTransport),
       activeRequests: this.activeRequests.size,
-    };
+    });
+  }
+
+  snapshot(): StateSnapshot {
+    return this.conversationView().state;
   }
 }
 

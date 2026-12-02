@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { ProviderId } from '../core/types.js';
+import codexMark from '@lobehub/icons-static-svg/icons/codex.svg?raw';
 import claudeMark from '@lobehub/icons-static-svg/icons/claude.svg?raw';
 import claudeCodeMark from '@lobehub/icons-static-svg/icons/claudecode.svg?raw';
 
@@ -22,6 +23,7 @@ export const CLAUDE_MARK = claudeMark;
  */
 export const AGENTS = [
   { id: 'claude-code', label: 'Claude Code', provider: 'anthropic', mark: claudeCodeMark },
+  { id: 'codex', label: 'Codex CLI', provider: 'openai', mark: codexMark },
 ] as const;
 
 export type Agent = (typeof AGENTS)[number];
