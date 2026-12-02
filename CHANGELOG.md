@@ -1,5 +1,11 @@
 # @oneyoung/claude-devtools
 
+## 0.3.0
+
+### Minor Changes
+
+- feat: Enhance support for Codex CLI integration and improve conversation handling (54e3467)
+
 ## 0.2.0
 
 ### Minor Changes
